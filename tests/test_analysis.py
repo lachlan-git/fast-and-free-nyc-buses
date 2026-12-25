@@ -51,6 +51,10 @@ class ScenarioAssumptions(unittest.TestCase):
         self.assertEqual(groups[0]['income_low'],0)
         self.assertIsNone(groups[-1]['income_high'])
         self.assertGreater(groups[7]['cash_household'],groups[0]['cash_household'])
+        for group in groups:
+            self.assertEqual(group['tax_burden_household'],group['cash_household'])
+            self.assertAlmostEqual(group['after_tax_household'],
+                                   group['combined_household']-group['tax_burden_household'])
 
     def test_top_income_bin_does_not_invent_high_thresholds(self):
         groups=local_income_deciles([0]*9+[100],100,30,[.5]*10,1,2)

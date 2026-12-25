@@ -158,13 +158,20 @@ def local_income_deciles(counts, households, transit_workers, rates, fare, minut
     factor=(transit_workers or 0)/normalizer if normalizer else 0
     for g in groups:
         rate=g.pop('raw_rate')*factor
+        cash=round(fare*2*COMMUTE_DAYS*rate,2) if fare is not None else None
+        combined=(round((fare+minutes/60*VOT)*2*COMMUTE_DAYS*rate,2)
+                  if fare is not None and minutes is not None else None)
         g.update(households=round(households/10,2),
-                 transit_workers=round(rate*households/10,2),
-                 workers_per_household=round(rate,4),
-                 cash_household=round(fare*2*COMMUTE_DAYS*rate,2) if fare is not None else None,
-                 time_household=round(minutes*2*COMMUTE_DAYS/60*rate,2) if minutes is not None else None,
-                 combined_household=round((fare+minutes/60*VOT)*2*COMMUTE_DAYS*rate,2)
-                    if fare is not None and minutes is not None else None)
+                  transit_workers=round(rate*households/10,2),
+                  workers_per_household=round(rate,4),
+                  cash_household=cash,
+                  time_household=round(minutes*2*COMMUTE_DAYS/60*rate,2) if minutes is not None else None,
+                  combined_household=combined,
+                  # Illustrative self-funding: each local decile replaces only
+                  # its own lost fare revenue, evenly across its households.
+                  # This is NOT an enacted tax or a full program budget.
+                  tax_burden_household=cash,
+                  after_tax_household=round(combined-cash,2) if combined is not None else None)
     return groups
 
 def workplace_flows():

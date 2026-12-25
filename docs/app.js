@@ -2,6 +2,7 @@ const fmtMoney = v => v == null ? 'No estimate' : '$' + Math.round(v).toLocaleSt
 const fmtFare = v => v == null ? '—' : '$' + v.toFixed(2);
 const fmtMinutes = v => v == null ? 'No estimate' : (v < 0 ? '−' : '+') + Math.abs(v).toFixed(1) + ' min';
 const fmtHours = v => v == null ? 'No estimate' : (v < 0 ? '−' : '+') + Math.abs(v).toFixed(1) + ' h';
+const fmtNet = v => v == null ? 'No estimate' : (v < 0 ? '−' : '') + '$' + Math.round(Math.abs(v)).toLocaleString();
 const fmtRange = d => d.income_low == null ? '$200k+ (unresolved)' : d.income_high == null ? fmtMoney(d.income_low)+'+' : fmtMoney(d.income_low)+' – '+fmtMoney(d.income_high);
 const colors = ['#e1efdc','#b8daa9','#83bd88','#4b9168','#216546','#0f442f'];
 const metrics = {
@@ -69,8 +70,8 @@ function table(){
    const hh=local.reduce((sum,d)=>sum+d.households,0);
    const rate=hh?local.reduce((sum,d)=>sum+d.transit_workers,0)/hh:null;
    const cell=(key,content)=>`<td class="${metric===key?'selected-metric':''}">${content}</td>`;
-   return `<tr><td>${String(i+1).padStart(2,'0')} <span style="font-weight:400;color:#798d7d">${i===0?'lowest':i===9?'highest':''}</span></td><td>${group.length===1?fmtRange(local[0]):'Varies by neighborhood'}</td><td>${Math.round(hh).toLocaleString()}</td><td>${rate?.toFixed(2)??'—'}</td>${cell('expense_household',fmtMoney(weighted(local,'cash_household','households')))}${cell('minutes_saved_trip',fmtHours(weighted(local,'time_household','households')))}${cell('combined_person',fmtMoney(weighted(local,'combined_household','households')))}</tr>`;
- }).join(''):'<tr><td colspan="7">No local income estimates for these filters.</td></tr>';
+   return `<tr><td>${String(i+1).padStart(2,'0')} <span style="font-weight:400;color:#798d7d">${i===0?'lowest':i===9?'highest':''}</span></td><td>${group.length===1?fmtRange(local[0]):'Varies by neighborhood'}</td><td>${Math.round(hh).toLocaleString()}</td><td>${rate?.toFixed(2)??'—'}</td>${cell('expense_household',fmtMoney(weighted(local,'cash_household','households')))}${cell('minutes_saved_trip',fmtHours(weighted(local,'time_household','households')))}${cell('combined_person',fmtNet(weighted(local,'combined_household','households')))}<td>${fmtMoney(weighted(local,'tax_burden_household','households'))}</td>${cell('combined_person',fmtNet(weighted(local,'after_tax_household','households')))}</tr>`;
+ }).join(''):'<tr><td colspan="9">No local income estimates for these filters.</td></tr>';
 }
 function selectNeighborhood(n){
  borough=n.borough;decile=String(n.decile);selected=n.id;
@@ -90,4 +91,4 @@ document.getElementById('borough').addEventListener('change',e=>{borough=e.targe
 document.getElementById('decile').addEventListener('change',e=>{decile=e.target.value;selected=null;render()});
 document.getElementById('overview-button').addEventListener('click',()=>resetOverview());
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&ntas.length){e.preventDefault();resetOverview(true)}});
-fetch('data.json?v=2').then(r=>{if(!r.ok)throw Error('Data unavailable');return r.json()}).then(d=>{ntas=d.neighborhoods;render()}).catch(e=>{document.getElementById('detail-body').textContent='Could not load analysis data. '+e.message;document.getElementById('decile-rows').innerHTML='<tr><td colspan="7">Data unavailable.</td></tr>'});
+fetch('data.json?v=3').then(r=>{if(!r.ok)throw Error('Data unavailable');return r.json()}).then(d=>{ntas=d.neighborhoods;render()}).catch(e=>{document.getElementById('detail-body').textContent='Could not load analysis data. '+e.message;document.getElementById('decile-rows').innerHTML='<tr><td colspan="9">Data unavailable.</td></tr>'});
