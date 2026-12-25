@@ -9,11 +9,12 @@ const metrics = {
 const map = L.map('map',{scrollWheelZoom:false,zoomControl:false}).setView([40.73,-73.93],10);
 L.control.zoom({position:'topleft'}).addTo(map);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'&copy; OpenStreetMap contributors',maxZoom:18}).addTo(map);
-let ntas=[],layer,metric='expense_household',borough='all',selected=null,limits=[];
+let ntas=[],layer,metric='expense_household',borough='all',decile='all',selected=null,limits=[];
 const value = n => n[metric];
 const display = (v,m=metric) => m==='minutes_saved_trip' ? fmtMinutes(v) : fmtMoney(v);
+const matches = n => (borough==='all'||n.borough===borough) && (decile==='all'||n.decile===Number(decile));
 function scale(v){if(v==null)return '#d9deda';let i=limits.findIndex(x=>v<=x);return colors[i<0?colors.length-1:i]}
-function setLimits(){let vals=ntas.filter(n=>(borough==='all'||n.borough===borough)&&value(n)!=null).map(value).sort((a,b)=>a-b);limits=colors.slice(0,-1).map((_,i)=>vals[Math.min(vals.length-1,Math.floor((i+1)*vals.length/colors.length))]??0)}
+function setLimits(){let vals=ntas.filter(n=>matches(n)&&value(n)!=null).map(value).sort((a,b)=>a-b);limits=colors.slice(0,-1).map((_,i)=>vals[Math.min(vals.length-1,Math.floor((i+1)*vals.length/colors.length))]??0)}
 function detail(n){
  selected=n.id;
  const names=Object.fromEntries(ntas.map(x=>[x.id,x.name]));
@@ -28,21 +29,30 @@ function detail(n){
  <p class="source-line">Median household income: ${fmtMoney(n.income)} · Estimated transit commuters: ${(n.transit_workers??0).toLocaleString()} · Fare saving / trip: ${fmtMoney(n.fare_saving_trip)}. Figures are modeled, not observed.</p>`;
  document.getElementById('detail-count').textContent=n.id;layer.setStyle(style);
 }
-function style(feature){let n=feature.properties;let focused=n.id===selected;return {fillColor:scale(value(n)),weight:focused?3:0.8,color:focused?'#173e2a':'#718c7e',fillOpacity:borough==='all'||n.borough===borough?.83:.16}}
+function style(feature){let n=feature.properties;let focused=n.id===selected;return {fillColor:scale(value(n)),weight:focused?3:0.8,color:focused?'#173e2a':'#718c7e',fillOpacity:matches(n)?.83:.12}}
 function legend(){let low=limits[0]??0,hi=limits.at(-1)??0;document.getElementById('legend').innerHTML=`<div>${metrics[metric].label}</div><div class="swatches">${colors.map(c=>`<span style="background:${c}"></span>`).join('')}</div><div class="legend-ends"><span>${display(low)}</span><span>${display(hi)}+</span></div>`}
 function weighted(rows,key,weight){let valid=rows.filter(n=>n[key]!=null&&n[weight]>0),den=valid.reduce((s,n)=>s+n[weight],0);return den?valid.reduce((s,n)=>s+n[key]*n[weight],0)/den:null}
 function table(){
  const names=Object.fromEntries(ntas.map(n=>[n.id,n.name]));
- document.getElementById('decile-rows').innerHTML=Array.from({length:10},(_,i)=>{
-   const group=ntas.filter(n=>n.decile===i+1),routed=group.filter(n=>n.destinations);
+ const visible=ntas.filter(matches), routedVisible=visible.filter(n=>n.destinations);
+ const weight=metric==='expense_household'?'households':'transit_workers';
+ const chosen=weighted(routedVisible,metric,weight);
+ const places=[borough==='all'?'All boroughs':borough,decile==='all'?'All income deciles':'Decile '+decile];
+ document.getElementById('decile-summary').innerHTML=`<span>${places.join(' · ')} · ${visible.length} neighborhoods</span><strong>${metrics[metric].label}: ${display(chosen)}</strong>`;
+ document.querySelectorAll('th[data-column]').forEach(th=>th.classList.toggle('selected-metric',th.dataset.column===metric));
+ const deciles=decile==='all'?Array.from({length:10},(_,i)=>i+1):[Number(decile)];
+ document.getElementById('decile-rows').innerHTML=deciles.map(d=>{
+   const group=visible.filter(n=>n.decile===d),routed=group.filter(n=>n.destinations);
    const incomes=group.map(n=>n.income).filter(Number.isFinite).sort((a,b)=>a-b);
    const work=new Map();for(const n of routed)for(const [id,jobs] of n.od_pairs||[])work.set(id,(work.get(id)||0)+jobs);
    const top=[...work].sort((a,b)=>b[1]-a[1])[0];
    const jobs=routed.reduce((s,n)=>s+n.od_jobs,0),sample=routed.reduce((s,n)=>s+n.od_sample_jobs,0);
-   return `<tr><td>${String(i+1).padStart(2,'0')} <span style="font-weight:400;color:#798d7d">${i===0?'lowest':i===9?'highest':''}</span></td><td>${fmtMoney(incomes[Math.floor(incomes.length/2)])}</td><td class="destination">${top?names[top[0]]??top[0]:'—'}<small>${top?Math.round(top[1]/sample*100):0}% of routed jobs</small></td><td>${jobs?Math.round(sample/jobs*100)+'%':'—'}</td><td>${fmtMoney(weighted(routed,'expense_household','households'))}</td><td>${fmtMoney(weighted(routed,'expense_person','transit_workers'))}</td><td>${fmtMinutes(weighted(routed,'minutes_saved_trip','transit_workers'))}</td><td>${fmtMoney(weighted(routed,'combined_person','transit_workers'))}</td><td>${routed.length} / ${group.length}</td></tr>`;
+   const cell=(key,content)=>`<td class="${metric===key?'selected-metric':''}">${content}</td>`;
+   return `<tr><td>${String(d).padStart(2,'0')} <span style="font-weight:400;color:#798d7d">${d===1?'lowest':d===10?'highest':''}</span></td><td>${fmtMoney(incomes[Math.floor(incomes.length/2)]??null)}</td><td class="destination">${top?names[top[0]]??top[0]:'—'}${top?`<small>${Math.round(top[1]/sample*100)}% of routed jobs</small>`:''}</td><td>${jobs?Math.round(sample/jobs*100)+'%':'—'}</td>${cell('expense_household',fmtMoney(weighted(routed,'expense_household','households')))}<td>${fmtMoney(weighted(routed,'expense_person','transit_workers'))}</td>${cell('minutes_saved_trip',fmtMinutes(weighted(routed,'minutes_saved_trip','transit_workers')))}${cell('combined_person',fmtMoney(weighted(routed,'combined_person','transit_workers')))}<td>${routed.length} / ${group.length}</td></tr>`;
  }).join('');
 }
-function render(){setLimits();if(layer)map.removeLayer(layer);let features=ntas.map(n=>({type:'Feature',geometry:n.geometry,properties:n}));layer=L.geoJSON({type:'FeatureCollection',features},{style,onEachFeature(f,l){l.on({click(){detail(f.properties)},mouseover(){l.setStyle({weight:2,color:'#153e2a'})},mouseout(){layer.resetStyle(l)}});l.bindTooltip(f.properties.name,{sticky:true})}}).addTo(map);legend();if(borough!=='all'){let subset=L.featureGroup(layer.getLayers().filter(l=>l.feature.properties.borough===borough));if(subset.getLayers().length)map.fitBounds(subset.getBounds(),{padding:[16,16]})}else map.setView([40.72,-73.94],10)}
+function render(){setLimits();if(layer)map.removeLayer(layer);let features=ntas.map(n=>({type:'Feature',geometry:n.geometry,properties:n}));layer=L.geoJSON({type:'FeatureCollection',features},{style,onEachFeature(f,l){l.on({click(){detail(f.properties)},mouseover(){l.setStyle({weight:2,color:'#153e2a'})},mouseout(){layer.resetStyle(l)}});l.bindTooltip(f.properties.name,{sticky:true})}}).addTo(map);legend();table();if(borough!=='all'){let subset=L.featureGroup(layer.getLayers().filter(l=>l.feature.properties.borough===borough));if(subset.getLayers().length)map.fitBounds(subset.getBounds(),{padding:[16,16]})}else map.setView([40.72,-73.94],10)}
 document.querySelectorAll('.measure button').forEach(b=>b.addEventListener('click',()=>{document.querySelector('.measure .active').classList.remove('active');b.classList.add('active');metric=b.dataset.metric;render()}));
 document.getElementById('borough').addEventListener('change',e=>{borough=e.target.value;render()});
-fetch('data.json').then(r=>{if(!r.ok)throw Error('Data unavailable');return r.json()}).then(d=>{ntas=d.neighborhoods;table();render()}).catch(e=>{document.getElementById('detail-body').textContent='Could not load analysis data. '+e.message;document.getElementById('decile-rows').innerHTML='<tr><td colspan="9">Data unavailable.</td></tr>'});
+document.getElementById('decile').addEventListener('change',e=>{decile=e.target.value;render()});
+fetch('data.json').then(r=>{if(!r.ok)throw Error('Data unavailable');return r.json()}).then(d=>{ntas=d.neighborhoods;render()}).catch(e=>{document.getElementById('detail-body').textContent='Could not load analysis data. '+e.message;document.getElementById('decile-rows').innerHTML='<tr><td colspan="9">Data unavailable.</td></tr>'});
