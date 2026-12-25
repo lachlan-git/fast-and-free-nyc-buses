@@ -3,7 +3,7 @@ from collections import defaultdict
 
 from scipy.spatial import cKDTree
 
-from analysis import FARE, VOT, BUS_SPEED_UP, lane_time, route, xy, assign_deciles, job_weighted
+from analysis import FARE, VOT, BUS_SPEED_UP, lane_time, route, xy, assign_deciles, job_weighted, local_income_deciles
 
 
 class ScenarioAssumptions(unittest.TestCase):
@@ -40,6 +40,23 @@ class ScenarioAssumptions(unittest.TestCase):
         pairs=[({'minutes':10},{'minutes':5},90),
                ({'minutes':20},{'minutes':10},10)]
         self.assertEqual(job_weighted(pairs,lambda a,b:a['minutes']-b['minutes']),5.5)
+
+    def test_local_income_deciles_conserve_households_and_workers(self):
+        counts=[10]*10
+        rates=[.2,.2,.2,.4,.4,.6,.8,1,1,.7]
+        groups=local_income_deciles(counts,100,40,rates,1.5,2)
+        self.assertEqual(len(groups),10)
+        self.assertEqual(sum(g['households'] for g in groups),100)
+        self.assertAlmostEqual(sum(g['transit_workers'] for g in groups),40,places=1)
+        self.assertEqual(groups[0]['income_low'],0)
+        self.assertIsNone(groups[-1]['income_high'])
+        self.assertGreater(groups[7]['cash_household'],groups[0]['cash_household'])
+
+    def test_top_income_bin_does_not_invent_high_thresholds(self):
+        groups=local_income_deciles([0]*9+[100],100,30,[.5]*10,1,2)
+        self.assertEqual(groups[0]['income_low'],200000)
+        self.assertTrue(all(g['income_low'] is None and g['income_high'] is None
+                            for g in groups[1:]))
 
 
 if __name__ == '__main__':

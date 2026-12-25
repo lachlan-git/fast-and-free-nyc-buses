@@ -1,6 +1,8 @@
 const fmtMoney = v => v == null ? 'No estimate' : '$' + Math.round(v).toLocaleString();
 const fmtFare = v => v == null ? '—' : '$' + v.toFixed(2);
 const fmtMinutes = v => v == null ? 'No estimate' : (v < 0 ? '−' : '+') + Math.abs(v).toFixed(1) + ' min';
+const fmtHours = v => v == null ? 'No estimate' : (v < 0 ? '−' : '+') + Math.abs(v).toFixed(1) + ' h';
+const fmtRange = d => d.income_low == null ? '$200k+ (unresolved)' : d.income_high == null ? fmtMoney(d.income_low)+'+' : fmtMoney(d.income_low)+' – '+fmtMoney(d.income_high);
 const colors = ['#e1efdc','#b8daa9','#83bd88','#4b9168','#216546','#0f442f'];
 const metrics = {
  expense_household: {label:'Estimated cash saving / household / year',unit:'money'},
@@ -21,13 +23,13 @@ function detail(n){
  const names=Object.fromEntries(ntas.map(x=>[x.id,x.name]));
  const top=(n.od_pairs||[]).slice(0,3).map(([id,jobs])=>
    `<li>${names[id]??id} <b>${Math.round(100*jobs/n.od_sample_jobs)}%</b></li>`).join('');
- document.getElementById('detail-body').innerHTML=`<h3>${n.name}</h3><p class="subline">${n.borough} · ${n.id} · NTA income decile ${n.decile??'n/a'}</p>
+ document.getElementById('detail-body').innerHTML=`<h3>${n.name}</h3><p class="subline">${n.borough} · ${n.id} · Neighborhood median-income rank ${n.decile??'n/a'} / 10</p>
   <div class="comparison"><span>BEFORE → SCENARIO / ONE WAY</span><div>Fare <b>${fmtFare(n.before_fare)} → ${fmtFare(n.after_fare)}</b></div><div>Trip <b>${n.before_minutes?.toFixed(1)??'—'} → ${n.after_minutes?.toFixed(1)??'—'} min</b></div><div>Transit worker cash / year <b>${fmtMoney(n.expense_person)}</b></div></div>
  <div class="bigstat"><label>Household fare saving / year</label><strong>${fmtMoney(n.expense_household)}</strong><small>Transit-worker proxy per household; cash, not time</small></div>
  <div class="bigstat"><label>Time saved / one-way trip</label><strong>${fmtMinutes(n.minutes_saved_trip)}</strong><small>${n.destinations} workplace NTAs routed; LODES job-weighted</small></div>
  <div class="bigstat"><label>Combined / transit worker / year</label><strong>${fmtMoney(n.combined_person)}</strong><small>Fare + ${n.time_person == null ? 'unknown' : n.time_person.toFixed(1)} hours valued at $20/hour</small></div>
  <div class="od-summary"><strong>Where the sampled jobs go</strong><ul>${top}</ul><small>${Math.round(100*(n.od_coverage??0))}% of within-NY-state primary jobs represented by routed pairs. Percentages above are of routed jobs; LODES does not identify transit riders.</small></div>
-   <p class="source-line">Median household income: ${fmtMoney(n.income)} · Estimated transit commuters: ${(n.transit_workers??0).toLocaleString()} · Fare saving / trip: ${fmtFare(n.fare_saving_trip)}. Figures are modeled, not observed.</p><a class="detail-table-link" href="#deciles">See ${n.borough} · decile ${n.decile} in the table ↓</a>`;
+   <p class="source-line">Median household income: ${fmtMoney(n.income)} · Estimated transit commuters: ${(n.transit_workers??0).toLocaleString()} · Fare saving / trip: ${fmtFare(n.fare_saving_trip)}. Figures are modeled, not observed.</p><a class="detail-table-link" href="#deciles">See ${n.name}'s ten local household deciles ↓</a>`;
  document.getElementById('detail-count').textContent=n.id;layer.setStyle(style);
 }
 function style(feature){let n=feature.properties;let focused=n.id===selected;return {fillColor:scale(value(n)),weight:focused?3:0.8,color:focused?'#173e2a':'#718c7e',fillOpacity:matches(n)?.83:.12}}
@@ -37,7 +39,7 @@ function showAverage(){
  const rows=ntas.filter(n=>matches(n)&&n.destinations);
  const all=borough==='all'&&decile==='all';
  const heading=all?'Citywide average':'Filtered average';
- const label=[borough==='all'?'All boroughs':borough,decile==='all'?'all income deciles':'decile '+decile].join(' · ');
+ const label=[borough==='all'?'All boroughs':borough,decile==='all'?'all neighborhood ranks':'median-income rank '+decile].join(' · ');
  const average=(key,weight='transit_workers')=>weighted(rows,key,weight);
  const jobs=rows.reduce((sum,n)=>sum+n.od_jobs,0),sample=rows.reduce((sum,n)=>sum+n.od_sample_jobs,0);
  document.getElementById('detail-count').textContent=all?'NYC / ALL':'FILTERED';
@@ -50,25 +52,25 @@ function showAverage(){
  :`<h3>${heading}</h3><p class="subline">${label}</p><p>No residential neighborhoods match these filters. Press Escape or tap Citywide average to reset.</p>`;
 }
 function table(){
- const names=Object.fromEntries(ntas.map(n=>[n.id,n.name]));
- const visible=ntas.filter(matches), routedVisible=visible.filter(n=>n.destinations);
- const weight=metric==='expense_household'?'households':'transit_workers';
- const chosen=weighted(routedVisible,metric,weight);
- const places=[borough==='all'?'All boroughs':borough,decile==='all'?'All income deciles':'Decile '+decile];
+ const visible=ntas.filter(matches);
  const picked=ntas.find(n=>n.id===selected);
- const selection=picked&&matches(picked)?` · Selected: ${picked.name}`:'';
- document.getElementById('decile-summary').innerHTML=`<span>${places.join(' · ')} · ${visible.length} neighborhoods${selection}</span><strong>${metrics[metric].label}: ${display(chosen)}</strong>`;
+ const group=picked&&matches(picked)?[picked]:visible;
+ const measure={expense_household:['cash_household','Average cash saved / household / year',fmtMoney],
+                minutes_saved_trip:['time_household','Average time saved / household / year',fmtHours],
+                combined_person:['combined_household','Average cash + time / household / year',fmtMoney]}[metric];
+ const allGroups=group.flatMap(n=>n.income_deciles||[]);
+ const chosen=weighted(allGroups,measure[0],'households');
+ const label=picked&&matches(picked)?picked.name+' · 10 local household deciles':
+             `${borough==='all'?'All boroughs':borough} · ${decile==='all'?'all neighborhood ranks':'neighborhood rank '+decile} · ${group.length} neighborhoods`;
+ document.getElementById('decile-summary').innerHTML=`<span>${label}</span><strong>${measure[1]}: ${measure[2](chosen)}</strong>`;
  document.querySelectorAll('th[data-column]').forEach(th=>th.classList.toggle('selected-metric',th.dataset.column===metric));
- const deciles=decile==='all'?Array.from({length:10},(_,i)=>i+1):[Number(decile)];
- document.getElementById('decile-rows').innerHTML=deciles.map(d=>{
-   const group=visible.filter(n=>n.decile===d),routed=group.filter(n=>n.destinations);
-   const incomes=group.map(n=>n.income).filter(Number.isFinite).sort((a,b)=>a-b);
-   const work=new Map();for(const n of routed)for(const [id,jobs] of n.od_pairs||[])work.set(id,(work.get(id)||0)+jobs);
-   const top=[...work].sort((a,b)=>b[1]-a[1])[0];
-   const jobs=routed.reduce((s,n)=>s+n.od_jobs,0),sample=routed.reduce((s,n)=>s+n.od_sample_jobs,0);
+ document.getElementById('decile-rows').innerHTML=allGroups.length?Array.from({length:10},(_,i)=>{
+   const local=allGroups.filter(d=>d.decile===i+1);
+   const hh=local.reduce((sum,d)=>sum+d.households,0);
+   const rate=hh?local.reduce((sum,d)=>sum+d.transit_workers,0)/hh:null;
    const cell=(key,content)=>`<td class="${metric===key?'selected-metric':''}">${content}</td>`;
-   return `<tr><td>${String(d).padStart(2,'0')} <span style="font-weight:400;color:#798d7d">${d===1?'lowest':d===10?'highest':''}</span></td><td>${fmtMoney(incomes[Math.floor(incomes.length/2)]??null)}</td><td class="destination">${top?names[top[0]]??top[0]:'—'}${top?`<small>${Math.round(top[1]/sample*100)}% of routed jobs</small>`:''}</td><td>${jobs?Math.round(sample/jobs*100)+'%':'—'}</td>${cell('expense_household',fmtMoney(weighted(routed,'expense_household','households')))}<td>${fmtMoney(weighted(routed,'expense_person','transit_workers'))}</td>${cell('minutes_saved_trip',fmtMinutes(weighted(routed,'minutes_saved_trip','transit_workers')))}${cell('combined_person',fmtMoney(weighted(routed,'combined_person','transit_workers')))}<td>${routed.length} / ${group.length}</td></tr>`;
- }).join('');
+   return `<tr><td>${String(i+1).padStart(2,'0')} <span style="font-weight:400;color:#798d7d">${i===0?'lowest':i===9?'highest':''}</span></td><td>${group.length===1?fmtRange(local[0]):'Varies by neighborhood'}</td><td>${Math.round(hh).toLocaleString()}</td><td>${rate?.toFixed(2)??'—'}</td>${cell('expense_household',fmtMoney(weighted(local,'cash_household','households')))}${cell('minutes_saved_trip',fmtHours(weighted(local,'time_household','households')))}${cell('combined_person',fmtMoney(weighted(local,'combined_household','households')))}</tr>`;
+ }).join(''):'<tr><td colspan="7">No local income estimates for these filters.</td></tr>';
 }
 function selectNeighborhood(n){
  borough=n.borough;decile=String(n.decile);selected=n.id;
@@ -88,4 +90,4 @@ document.getElementById('borough').addEventListener('change',e=>{borough=e.targe
 document.getElementById('decile').addEventListener('change',e=>{decile=e.target.value;selected=null;render()});
 document.getElementById('overview-button').addEventListener('click',()=>resetOverview());
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&ntas.length){e.preventDefault();resetOverview(true)}});
-fetch('data.json').then(r=>{if(!r.ok)throw Error('Data unavailable');return r.json()}).then(d=>{ntas=d.neighborhoods;render()}).catch(e=>{document.getElementById('detail-body').textContent='Could not load analysis data. '+e.message;document.getElementById('decile-rows').innerHTML='<tr><td colspan="9">Data unavailable.</td></tr>'});
+fetch('data.json?v=2').then(r=>{if(!r.ok)throw Error('Data unavailable');return r.json()}).then(d=>{ntas=d.neighborhoods;render()}).catch(e=>{document.getElementById('detail-body').textContent='Could not load analysis data. '+e.message;document.getElementById('decile-rows').innerHTML='<tr><td colspan="7">Data unavailable.</td></tr>'});

@@ -32,6 +32,13 @@ VOT = 20.0  # dollars/hour; used both for route choice and combined benefit
 COMMUTE_DAYS = 220
 OD_LIMIT = 20  # most common distinct destination NTAs per residential NTA
 WALK_MPS = 4.5 / 3.6
+INCOME_BINS = [
+    ('hhiu10',0,10000),('hhi10t14',10000,15000),
+    ('hhi15t24',15000,25000),('hhi25t34',25000,35000),
+    ('hhi35t49',35000,50000),('hhi50t74',50000,75000),
+    ('hhi75t99',75000,100000),('hi100t149',100000,150000),
+    ('hi150t199',150000,200000),('hhi200pl',200000,None),
+]
 # Census LODES 2023 primary jobs gives residence-to-workplace block flows.
 # We aggregate to NTAs, *not* to individual income deciles or transit mode.
 
@@ -67,9 +74,11 @@ def profile(n):
     data=json.loads(download('https://factfinder-api.herokuapp.com/survey/acs/ntas/'
                              +n['id']+'?compareTo=1',path))
     vars={x['variable']:x for x in data}
-    return {k:(vars.get(v) or {}).get('sum') for k,v in
+    result={k:(vars.get(v) or {}).get('sum') for k,v in
             [('income','mdhhinc'),('households','hh2'),
-             ('transit_workers','cw_pbtrns'),('all_workers','wrkr16pl')]}
+              ('transit_workers','cw_pbtrns'),('all_workers','wrkr16pl')]}
+    result['income_counts']=[(vars.get(v) or {}).get('sum') for v,_,_ in INCOME_BINS]
+    return result
 
 def profiles(ntas):
     with ThreadPoolExecutor(max_workers=5) as pool:
@@ -79,7 +88,84 @@ def profiles(ntas):
             try: n.update(job.result())
             except (requests.RequestException,ValueError,KeyError) as exc:
                 print('Missing ACS',n['id'],exc,flush=True)
-                n.update(income=None,households=None,transit_workers=None,all_workers=None)
+                n.update(income=None,households=None,transit_workers=None,
+                         all_workers=None,income_counts=None)
+
+def cms_income_rates():
+    """NYC DOT 2024 CMS transit workers per household by broad income band.
+
+    Person work_mode 102=bus/shuttle/vanpool, 105=subway/train/rail. Join on
+    hh_id; citywide survey weights apply to numerator and denominator. The
+    ≥$200k CMS categories are pooled because ACS NTA data have only one bin.
+    """
+    path=CACHE/'cms-income-rates-2024.json'
+    if path.exists(): return json.loads(path.read_bytes())
+    base='https://data.cityofnewyork.us/resource/'
+    def get(dataset,fields):
+        r=requests.get(base+dataset+'.json',
+                       params={'$select':fields,'$limit':20000},timeout=90)
+        r.raise_for_status();return r.json()
+    households=get('5mb3-padx','hh_id,income_broad,hh_weight_citywide')
+    people=get('i2im-iqtt','hh_id,work_mode,person_weight_citywide')
+    income={h['hh_id']:h.get('income_broad') for h in households}
+    den=defaultdict(float);num=defaultdict(float)
+    for h in households:
+        g=h.get('income_broad')
+        if g in map(str,range(1,9)):
+            den[g]+=float(h['hh_weight_citywide'])
+    for p in people:
+        g=income.get(p['hh_id'])
+        if g in den and p.get('work_mode') in ('102','105'):
+            num[g]+=float(p['person_weight_citywide'])
+    broad=[num[str(i)]/den[str(i)] for i in range(1,6)]
+    high=sum(num[str(i)] for i in range(6,9))/sum(den[str(i)] for i in range(6,9))
+    rates=[broad[i] for i in (0,0,0,1,1,2,3,4,4)]+[high]
+    path.write_text(json.dumps(rates))
+    return rates
+
+def local_income_deciles(counts, households, transit_workers, rates, fare, minutes):
+    """Split ACS income-bin households into ten equal local rank groups.
+
+    Uniform dollar distribution *within* each published income bin; dollar
+    thresholds above $200k cannot be resolved. CMS income-mode rates are
+    calibrated so local groups sum to the NTA's ACS transit-worker total.
+    OD paths and per-rider benefits stay common to all income groups.
+    """
+    if not counts or any(c is None or c<0 for c in counts) or not households:
+        return []
+    total=sum(counts)
+    if not total: return []
+    def boundary(q):
+        if q==1: return None
+        target=q*total;seen=0
+        for count,(_,lo,hi) in zip(counts,INCOME_BINS):
+            if count and target<=seen+count+1e-9:
+                if target<=seen+1e-9: return lo
+                return None if hi is None else lo+(hi-lo)*(target-seen)/count
+            seen+=count
+        return None
+    groups=[]
+    for d in range(10):
+        start,end=d*total/10,(d+1)*total/10
+        seen=0;score=0
+        for count,rate in zip(counts,rates):
+            overlap=max(0,min(seen+count,end)-max(seen,start))
+            score+=overlap*rate;seen+=count
+        groups.append({'decile':d+1,'income_low':boundary(d/10),
+                       'income_high':boundary((d+1)/10),
+                       'raw_rate':score/(total/10)})
+    normalizer=sum(g['raw_rate'] for g in groups)*households/10
+    factor=(transit_workers or 0)/normalizer if normalizer else 0
+    for g in groups:
+        rate=g.pop('raw_rate')*factor
+        g.update(households=round(households/10,2),
+                 transit_workers=round(rate*households/10,2),
+                 workers_per_household=round(rate,4),
+                 cash_household=round(fare*2*COMMUTE_DAYS*rate,2) if fare is not None else None,
+                 time_household=round(minutes*2*COMMUTE_DAYS/60*rate,2) if minutes is not None else None,
+                 combined_household=round((fare+minutes/60*VOT)*2*COMMUTE_DAYS*rate,2)
+                    if fare is not None and minutes is not None else None)
+    return groups
 
 def workplace_flows():
     """Aggregate Census LODES primary-job OD block pairs to residential NTAs.
@@ -285,6 +371,8 @@ def job_weighted(pairs,fn):
 def main():
     ntas=neighborhoods(); print(len(ntas),'residential NTAs',flush=True)
     profiles(ntas)
+    rates=cms_income_rates()
+    print('CMS income-band transit rates:',[round(x,3) for x in rates],flush=True)
     flows=workplace_flows(); centers={n['id']:n['point'] for n in ntas}
     assign_deciles(ntas)
     network_data=network(); output=[]
@@ -319,14 +407,17 @@ def main():
             fare_saving_trip=round(fare,2) if fare is not None else None,
             minutes_saved_trip=round(minutes,2) if minutes is not None else None,
             expense_person=round(fare*annual) if fare is not None else None,
-            expense_household=round(fare*annual*workers/hh) if fare is not None and hh else None,
-            time_person=round(minutes*annual/60,1) if minutes is not None else None,
-            combined_person=round((fare+minutes/60*VOT)*annual) if minutes is not None else None)
+             expense_household=round(fare*annual*workers/hh) if fare is not None and hh else None,
+             time_person=round(minutes*annual/60,1) if minutes is not None else None,
+             combined_person=round((fare+minutes/60*VOT)*annual) if minutes is not None else None)
+        out['income_deciles']=local_income_deciles(n.get('income_counts'),hh,workers,
+                                                    rates,fare,minutes)
         output.append(out)
     (DOCS/'data.json').write_text(json.dumps({'metadata':{'date':DATE,'nta_count':len(ntas),
         'speed_multiplier':BUS_SPEED_UP,'max_lane_mph':MAX_LANE_MPH,
         'moving_share':MOVING_SHARE,'fare':FARE,'vot':VOT,'days':COMMUTE_DAYS,
-        'od_source':'Census LODES8 2023 NY primary jobs; top 12 NYC cross-NTA workplaces'},
+        'od_source':f'Census LODES8 2023 NY primary jobs; top {OD_LIMIT} NYC cross-NTA workplaces',
+        'income_deciles':'ACS 2020-2024 NTA household-income bins + NYC DOT 2024 CMS income/commute-rate calibration'},
         'neighborhoods':output},separators=(',',':')))
     print('Wrote docs/data.json;',sum(bool(n['destinations']) for n in output),'with paths',flush=True)
 
