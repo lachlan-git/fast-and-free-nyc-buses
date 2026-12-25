@@ -4,6 +4,7 @@ Run `uv venv && uv pip install --python .venv/bin/python -r requirements.txt`
 then `.venv/bin/python analysis.py`. Raw downloads are cached in .cache/.
 """
 import csv
+import gzip
 import heapq
 import io
 import itertools
@@ -29,15 +30,10 @@ MAX_LANE_MPH = 12.0  # illustrative bus-priority speed ceiling, not an agency ta
 MOVING_SHARE = .70  # remaining 30% of time (dwell/signals) does not improve
 VOT = 20.0  # dollars/hour; used both for route choice and combined benefit
 COMMUTE_DAYS = 220
+OD_LIMIT = 20  # most common distinct destination NTAs per residential NTA
 WALK_MPS = 4.5 / 3.6
-# Three illustrative destinations per borough, equally weighted. Not observed OD.
-DESTINATIONS = {
- 'Bronx': [(-73.895,40.817),(-73.987,40.755),(-73.906,40.862)],
- 'Brooklyn': [(-73.989,40.693),(-73.987,40.755),(-73.989,40.713)],
- 'Manhattan': [(-73.987,40.755),(-74.009,40.711),(-73.954,40.807)],
- 'Queens': [(-73.803,40.703),(-73.987,40.755),(-73.870,40.750)],
- 'Staten Island': [(-74.075,40.643),(-74.163,40.581),(-74.169,40.545)],
-}
+# Census LODES 2023 primary jobs gives residence-to-workplace block flows.
+# We aggregate to NTAs, *not* to individual income deciles or transit mode.
 
 def download(url, path):
     if not path.exists():
@@ -84,6 +80,43 @@ def profiles(ntas):
             except (requests.RequestException,ValueError,KeyError) as exc:
                 print('Missing ACS',n['id'],exc,flush=True)
                 n.update(income=None,households=None,transit_workers=None,all_workers=None)
+
+def workplace_flows():
+    """Aggregate Census LODES primary-job OD block pairs to residential NTAs.
+
+    Only within-NY jobs whose home and work tracts map to NYC residential NTAs
+    are usable. Intra-NTA trips are omitted: a single NTA point cannot represent
+    a local journey. Both exclusions are reported as coverage, not hidden.
+    """
+    derived=CACHE/'lodes-nta-2023.json'
+    if derived.exists():
+        return json.loads(derived.read_bytes())
+    r=requests.get('https://data.cityofnewyork.us/resource/hm78-6dwm.json',
+                   params={'$select':'geoid,ntacode,ntatype','$limit':5000},timeout=90)
+    r.raise_for_status()
+    tract={x['geoid']:x['ntacode'] for x in r.json() if x['ntatype']=='0'}
+    path=CACHE/'lodes-ny-od-2023.csv.gz'
+    if not path.exists():
+        download('https://lehd.ces.census.gov/data/lodes/LODES8/ny/od/'
+                 'ny_od_main_JT01_2023.csv.gz',path)
+    flows=defaultdict(int); totals=defaultdict(int); skipped=defaultdict(int)
+    with gzip.open(path,'rt',newline='') as stream:
+        for row in csv.DictReader(stream):
+            home=tract.get(row['h_geocode'][:11])
+            if not home: continue
+            jobs=int(row['S000']); totals[home]+=jobs
+            work=tract.get(row['w_geocode'][:11])
+            if work and work!=home: flows[home,work]+=jobs
+            else: skipped[home]+=jobs
+    by_origin=defaultdict(list)
+    for (home,work),jobs in flows.items():
+        by_origin[home].append([work,jobs])
+    result={home:{'pairs':sorted(by_origin[home],key=lambda x:-x[1]),
+                  'total_jobs':totals[home],
+                  'cross_nta_jobs':sum(x[1] for x in by_origin[home]),
+                  'excluded_jobs':skipped[home]} for home in totals}
+    derived.write_text(json.dumps(result,separators=(',',':')))
+    return result
 
 def active_services(z):
     services={r['service_id'] for r in rows(z,'calendar.txt')
@@ -239,31 +272,50 @@ def route(origin,target,network,faster):
                 best[ns]=(new,elapsed+walk);heapq.heappush(q,(new,next(serial),elapsed+walk,ns))
     return goal[1] if goal else None
 
-def main():
-    ntas=neighborhoods(); print(len(ntas),'residential NTAs',flush=True)
-    profiles(ntas)
+def assign_deciles(ntas):
+    """Equal-count *neighborhood* bins, not household-income quantiles."""
     ranked=sorted((n for n in ntas if n.get('income') and n.get('households')),
                   key=lambda n:(n['income'],n['id']))
     for i,n in enumerate(ranked): n['decile']=min(10,i*10//len(ranked)+1)
+
+def job_weighted(pairs,fn):
+    total=sum(jobs for _,_,jobs in pairs)
+    return sum(fn(a,b)*jobs for a,b,jobs in pairs)/total if total else None
+
+def main():
+    ntas=neighborhoods(); print(len(ntas),'residential NTAs',flush=True)
+    profiles(ntas)
+    flows=workplace_flows(); centers={n['id']:n['point'] for n in ntas}
+    assign_deciles(ntas)
     network_data=network(); output=[]
     for i,n in enumerate(ntas,1):
-        pairs=[]
-        for dest in DESTINATIONS[n['borough']]:
-            a=route(n['point'],dest,network_data,False)
-            b=route(n['point'],dest,network_data,True)
-            if a and b: pairs.append((a,b))
+        pairs=[]; routed_pairs=[]
+        od=flows.get(n['id'],{'pairs':[],'cross_nta_jobs':0,'total_jobs':0})
+        for target,jobs in od['pairs'][:OD_LIMIT]:
+            if target not in centers: continue
+            a=route(n['point'],centers[target],network_data,False)
+            b=route(n['point'],centers[target],network_data,True)
+            if a and b:
+                pairs.append((a,b,jobs)); routed_pairs.append([target,jobs])
         if i%10==0: print(i,'/',len(ntas),'routed',flush=True)
-        minutes=statistics.mean(a['minutes']-b['minutes'] for a,b in pairs) if pairs else None
-        fare=statistics.mean(a['fare']-b['fare'] for a,b in pairs) if pairs else None
+        def mean(fn): return job_weighted(pairs,fn)
+        minutes=mean(lambda a,b:a['minutes']-b['minutes'])
+        fare=mean(lambda a,b:a['fare']-b['fare'])
         hh=n.get('households') or 0; workers=n.get('transit_workers') or 0
         annual=2*COMMUTE_DAYS
         out={k:n.get(k) for k in ('id','name','borough','income','households',
               'transit_workers','all_workers','decile','geometry')}
         out.update(destinations=len(pairs),
-            before_minutes=round(statistics.mean(a['minutes'] for a,b in pairs),2) if pairs else None,
-            after_minutes=round(statistics.mean(b['minutes'] for a,b in pairs),2) if pairs else None,
-            before_fare=round(statistics.mean(a['fare'] for a,b in pairs),2) if pairs else None,
-            after_fare=round(statistics.mean(b['fare'] for a,b in pairs),2) if pairs else None,
+            od_pairs=routed_pairs,
+            od_jobs=od['total_jobs'],
+            od_eligible_jobs=od['cross_nta_jobs'],
+            od_sample_jobs=sum(jobs for a,b,jobs in pairs),
+            od_coverage=round(sum(jobs for a,b,jobs in pairs)/od['total_jobs'],3)
+                if od['total_jobs'] else None,
+            before_minutes=round(mean(lambda a,b:a['minutes']),2) if pairs else None,
+            after_minutes=round(mean(lambda a,b:b['minutes']),2) if pairs else None,
+            before_fare=round(mean(lambda a,b:a['fare']),2) if pairs else None,
+            after_fare=round(mean(lambda a,b:b['fare']),2) if pairs else None,
             fare_saving_trip=round(fare,2) if fare is not None else None,
             minutes_saved_trip=round(minutes,2) if minutes is not None else None,
             expense_person=round(fare*annual) if fare is not None else None,
@@ -273,7 +325,8 @@ def main():
         output.append(out)
     (DOCS/'data.json').write_text(json.dumps({'metadata':{'date':DATE,'nta_count':len(ntas),
         'speed_multiplier':BUS_SPEED_UP,'max_lane_mph':MAX_LANE_MPH,
-        'moving_share':MOVING_SHARE,'fare':FARE,'vot':VOT,'days':COMMUTE_DAYS},
+        'moving_share':MOVING_SHARE,'fare':FARE,'vot':VOT,'days':COMMUTE_DAYS,
+        'od_source':'Census LODES8 2023 NY primary jobs; top 12 NYC cross-NTA workplaces'},
         'neighborhoods':output},separators=(',',':')))
     print('Wrote docs/data.json;',sum(bool(n['destinations']) for n in output),'with paths',flush=True)
 

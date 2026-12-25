@@ -3,7 +3,7 @@ from collections import defaultdict
 
 from scipy.spatial import cKDTree
 
-from analysis import FARE, VOT, BUS_SPEED_UP, lane_time, route, xy
+from analysis import FARE, VOT, BUS_SPEED_UP, lane_time, route, xy, assign_deciles, job_weighted
 
 
 class ScenarioAssumptions(unittest.TestCase):
@@ -28,6 +28,18 @@ class ScenarioAssumptions(unittest.TestCase):
         self.assertEqual(before['fare'],3)
         self.assertEqual(after['fare'],0)
         self.assertAlmostEqual(before['minutes']-after['minutes'],1.5)
+
+    def test_deciles_are_neighborhood_counts_not_population_counts(self):
+        ntas=[{'id':str(i),'income':i+1,'households':1000 if i else 1000000}
+              for i in range(20)]
+        assign_deciles(ntas)
+        self.assertEqual([sum(n['decile']==d for n in ntas) for d in range(1,11)],
+                         [2]*10)
+
+    def test_od_weighting_uses_jobs_not_equal_destinations(self):
+        pairs=[({'minutes':10},{'minutes':5},90),
+               ({'minutes':20},{'minutes':10},10)]
+        self.assertEqual(job_weighted(pairs,lambda a,b:a['minutes']-b['minutes']),5.5)
 
 
 if __name__ == '__main__':
