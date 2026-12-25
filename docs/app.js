@@ -1,4 +1,5 @@
 const fmtMoney = v => v == null ? 'No estimate' : '$' + Math.round(v).toLocaleString();
+const fmtFare = v => v == null ? '—' : '$' + v.toFixed(2);
 const fmtMinutes = v => v == null ? 'No estimate' : (v < 0 ? '−' : '+') + Math.abs(v).toFixed(1) + ' min';
 const colors = ['#e1efdc','#b8daa9','#83bd88','#4b9168','#216546','#0f442f'];
 const metrics = {
@@ -21,17 +22,33 @@ function detail(n){
  const top=(n.od_pairs||[]).slice(0,3).map(([id,jobs])=>
    `<li>${names[id]??id} <b>${Math.round(100*jobs/n.od_sample_jobs)}%</b></li>`).join('');
  document.getElementById('detail-body').innerHTML=`<h3>${n.name}</h3><p class="subline">${n.borough} · ${n.id} · NTA income decile ${n.decile??'n/a'}</p>
- <div class="comparison"><span>BEFORE → SCENARIO / ONE WAY</span><div>Fare <b>${fmtMoney(n.before_fare)} → ${fmtMoney(n.after_fare)}</b></div><div>Trip <b>${n.before_minutes?.toFixed(1)??'—'} → ${n.after_minutes?.toFixed(1)??'—'} min</b></div><div>Transit worker cash / year <b>${fmtMoney(n.expense_person)}</b></div></div>
+  <div class="comparison"><span>BEFORE → SCENARIO / ONE WAY</span><div>Fare <b>${fmtFare(n.before_fare)} → ${fmtFare(n.after_fare)}</b></div><div>Trip <b>${n.before_minutes?.toFixed(1)??'—'} → ${n.after_minutes?.toFixed(1)??'—'} min</b></div><div>Transit worker cash / year <b>${fmtMoney(n.expense_person)}</b></div></div>
  <div class="bigstat"><label>Household fare saving / year</label><strong>${fmtMoney(n.expense_household)}</strong><small>Transit-worker proxy per household; cash, not time</small></div>
  <div class="bigstat"><label>Time saved / one-way trip</label><strong>${fmtMinutes(n.minutes_saved_trip)}</strong><small>${n.destinations} workplace NTAs routed; LODES job-weighted</small></div>
  <div class="bigstat"><label>Combined / transit worker / year</label><strong>${fmtMoney(n.combined_person)}</strong><small>Fare + ${n.time_person == null ? 'unknown' : n.time_person.toFixed(1)} hours valued at $20/hour</small></div>
  <div class="od-summary"><strong>Where the sampled jobs go</strong><ul>${top}</ul><small>${Math.round(100*(n.od_coverage??0))}% of within-NY-state primary jobs represented by routed pairs. Percentages above are of routed jobs; LODES does not identify transit riders.</small></div>
-  <p class="source-line">Median household income: ${fmtMoney(n.income)} · Estimated transit commuters: ${(n.transit_workers??0).toLocaleString()} · Fare saving / trip: ${fmtMoney(n.fare_saving_trip)}. Figures are modeled, not observed.</p><a class="detail-table-link" href="#deciles">See ${n.borough} · decile ${n.decile} in the table ↓</a>`;
+   <p class="source-line">Median household income: ${fmtMoney(n.income)} · Estimated transit commuters: ${(n.transit_workers??0).toLocaleString()} · Fare saving / trip: ${fmtFare(n.fare_saving_trip)}. Figures are modeled, not observed.</p><a class="detail-table-link" href="#deciles">See ${n.borough} · decile ${n.decile} in the table ↓</a>`;
  document.getElementById('detail-count').textContent=n.id;layer.setStyle(style);
 }
 function style(feature){let n=feature.properties;let focused=n.id===selected;return {fillColor:scale(value(n)),weight:focused?3:0.8,color:focused?'#173e2a':'#718c7e',fillOpacity:matches(n)?.83:.12}}
 function legend(){let low=limits[0]??0,hi=limits.at(-1)??0;document.getElementById('legend').innerHTML=`<div>${metrics[metric].label}</div><div class="swatches">${colors.map(c=>`<span style="background:${c}"></span>`).join('')}</div><div class="legend-ends"><span>${display(low)}</span><span>${display(hi)}+</span></div>`}
 function weighted(rows,key,weight){let valid=rows.filter(n=>n[key]!=null&&n[weight]>0),den=valid.reduce((s,n)=>s+n[weight],0);return den?valid.reduce((s,n)=>s+n[key]*n[weight],0)/den:null}
+function showAverage(){
+ const rows=ntas.filter(n=>matches(n)&&n.destinations);
+ const all=borough==='all'&&decile==='all';
+ const heading=all?'Citywide average':'Filtered average';
+ const label=[borough==='all'?'All boroughs':borough,decile==='all'?'all income deciles':'decile '+decile].join(' · ');
+ const average=(key,weight='transit_workers')=>weighted(rows,key,weight);
+ const jobs=rows.reduce((sum,n)=>sum+n.od_jobs,0),sample=rows.reduce((sum,n)=>sum+n.od_sample_jobs,0);
+ document.getElementById('detail-count').textContent=all?'NYC / ALL':'FILTERED';
+ document.getElementById('detail-body').innerHTML=rows.length?`<h3>${heading}</h3><p class="subline">${label} · ${rows.length} neighborhoods</p>
+ <div class="comparison"><span>BEFORE → SCENARIO / ONE WAY</span><div>Average fare <b>${fmtFare(average('before_fare'))} → ${fmtFare(average('after_fare'))}</b></div><div>Average trip <b>${average('before_minutes')?.toFixed(1)??'—'} → ${average('after_minutes')?.toFixed(1)??'—'} min</b></div></div>
+ <div class="bigstat"><label>Average household fare saving / year</label><strong>${fmtMoney(average('expense_household','households'))}</strong><small>Weighted by households</small></div>
+ <div class="bigstat"><label>Average time saved / one-way trip</label><strong>${fmtMinutes(average('minutes_saved_trip'))}</strong><small>Weighted by estimated transit commuters</small></div>
+ <div class="bigstat"><label>Average combined / transit worker / year</label><strong>${fmtMoney(average('combined_person'))}</strong><small>Cash + time at $20/hour; transit-commuter weighted</small></div>
+ <p class="source-line">${jobs?Math.round(sample/jobs*100):0}% of within-NY-state primary jobs represented by routed OD pairs. These are averages of modeled neighborhood results, not observed individual trips.</p>`
+ :`<h3>${heading}</h3><p class="subline">${label}</p><p>No residential neighborhoods match these filters. Press Escape or tap Citywide average to reset.</p>`;
+}
 function table(){
  const names=Object.fromEntries(ntas.map(n=>[n.id,n.name]));
  const visible=ntas.filter(matches), routedVisible=visible.filter(n=>n.destinations);
@@ -59,9 +76,16 @@ function selectNeighborhood(n){
  document.getElementById('decile').value=decile;
  setLimits();legend();table();detail(n);
 }
-function render(){setLimits();if(layer)map.removeLayer(layer);let features=ntas.map(n=>({type:'Feature',geometry:n.geometry,properties:n}));layer=L.geoJSON({type:'FeatureCollection',features},{style,onEachFeature(f,l){l.on({click(){selectNeighborhood(f.properties)},mouseover(){l.setStyle({weight:2,color:'#153e2a'})},mouseout(){layer.resetStyle(l)}});l.bindTooltip(f.properties.name,{sticky:true})}}).addTo(map);legend();table();if(borough!=='all'){let subset=L.featureGroup(layer.getLayers().filter(l=>l.feature.properties.borough===borough));if(subset.getLayers().length)map.fitBounds(subset.getBounds(),{padding:[16,16]})}else map.setView([40.72,-73.94],10)}
-function clearSelection(){selected=null;document.getElementById('detail-count').textContent='2020 NTA';document.getElementById('detail-body').innerHTML='<div class="empty">Select a neighborhood on the map to see its modeled results.</div>'}
+function render(){setLimits();if(layer)map.removeLayer(layer);let features=ntas.map(n=>({type:'Feature',geometry:n.geometry,properties:n}));layer=L.geoJSON({type:'FeatureCollection',features},{style,onEachFeature(f,l){l.on({click(){selectNeighborhood(f.properties)},mouseover(){l.setStyle({weight:2,color:'#153e2a'})},mouseout(){layer.resetStyle(l)}});l.bindTooltip(f.properties.name,{sticky:true})}}).addTo(map);legend();table();if(!selected)showAverage();if(borough!=='all'){let subset=L.featureGroup(layer.getLayers().filter(l=>l.feature.properties.borough===borough));if(subset.getLayers().length)map.fitBounds(subset.getBounds(),{padding:[16,16]})}else map.setView([40.72,-73.94],10)}
+function resetOverview(scroll=false){
+ borough='all';decile='all';selected=null;
+ document.getElementById('borough').value='all';document.getElementById('decile').value='all';
+ render();
+ if(scroll)document.getElementById('detail').scrollIntoView({behavior:'smooth',block:'center'});
+}
 document.querySelectorAll('.measure button').forEach(b=>b.addEventListener('click',()=>{document.querySelector('.measure .active').classList.remove('active');b.classList.add('active');metric=b.dataset.metric;render()}));
-document.getElementById('borough').addEventListener('change',e=>{borough=e.target.value;clearSelection();render()});
-document.getElementById('decile').addEventListener('change',e=>{decile=e.target.value;clearSelection();render()});
+document.getElementById('borough').addEventListener('change',e=>{borough=e.target.value;selected=null;render()});
+document.getElementById('decile').addEventListener('change',e=>{decile=e.target.value;selected=null;render()});
+document.getElementById('overview-button').addEventListener('click',()=>resetOverview());
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&ntas.length){e.preventDefault();resetOverview(true)}});
 fetch('data.json').then(r=>{if(!r.ok)throw Error('Data unavailable');return r.json()}).then(d=>{ntas=d.neighborhoods;render()}).catch(e=>{document.getElementById('detail-body').textContent='Could not load analysis data. '+e.message;document.getElementById('decile-rows').innerHTML='<tr><td colspan="9">Data unavailable.</td></tr>'});
