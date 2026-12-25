@@ -26,7 +26,7 @@ function detail(n){
  <div class="bigstat"><label>Time saved / one-way trip</label><strong>${fmtMinutes(n.minutes_saved_trip)}</strong><small>${n.destinations} workplace NTAs routed; LODES job-weighted</small></div>
  <div class="bigstat"><label>Combined / transit worker / year</label><strong>${fmtMoney(n.combined_person)}</strong><small>Fare + ${n.time_person == null ? 'unknown' : n.time_person.toFixed(1)} hours valued at $20/hour</small></div>
  <div class="od-summary"><strong>Where the sampled jobs go</strong><ul>${top}</ul><small>${Math.round(100*(n.od_coverage??0))}% of within-NY-state primary jobs represented by routed pairs. Percentages above are of routed jobs; LODES does not identify transit riders.</small></div>
- <p class="source-line">Median household income: ${fmtMoney(n.income)} · Estimated transit commuters: ${(n.transit_workers??0).toLocaleString()} · Fare saving / trip: ${fmtMoney(n.fare_saving_trip)}. Figures are modeled, not observed.</p>`;
+  <p class="source-line">Median household income: ${fmtMoney(n.income)} · Estimated transit commuters: ${(n.transit_workers??0).toLocaleString()} · Fare saving / trip: ${fmtMoney(n.fare_saving_trip)}. Figures are modeled, not observed.</p><a class="detail-table-link" href="#deciles">See ${n.borough} · decile ${n.decile} in the table ↓</a>`;
  document.getElementById('detail-count').textContent=n.id;layer.setStyle(style);
 }
 function style(feature){let n=feature.properties;let focused=n.id===selected;return {fillColor:scale(value(n)),weight:focused?3:0.8,color:focused?'#173e2a':'#718c7e',fillOpacity:matches(n)?.83:.12}}
@@ -38,7 +38,9 @@ function table(){
  const weight=metric==='expense_household'?'households':'transit_workers';
  const chosen=weighted(routedVisible,metric,weight);
  const places=[borough==='all'?'All boroughs':borough,decile==='all'?'All income deciles':'Decile '+decile];
- document.getElementById('decile-summary').innerHTML=`<span>${places.join(' · ')} · ${visible.length} neighborhoods</span><strong>${metrics[metric].label}: ${display(chosen)}</strong>`;
+ const picked=ntas.find(n=>n.id===selected);
+ const selection=picked&&matches(picked)?` · Selected: ${picked.name}`:'';
+ document.getElementById('decile-summary').innerHTML=`<span>${places.join(' · ')} · ${visible.length} neighborhoods${selection}</span><strong>${metrics[metric].label}: ${display(chosen)}</strong>`;
  document.querySelectorAll('th[data-column]').forEach(th=>th.classList.toggle('selected-metric',th.dataset.column===metric));
  const deciles=decile==='all'?Array.from({length:10},(_,i)=>i+1):[Number(decile)];
  document.getElementById('decile-rows').innerHTML=deciles.map(d=>{
@@ -51,8 +53,15 @@ function table(){
    return `<tr><td>${String(d).padStart(2,'0')} <span style="font-weight:400;color:#798d7d">${d===1?'lowest':d===10?'highest':''}</span></td><td>${fmtMoney(incomes[Math.floor(incomes.length/2)]??null)}</td><td class="destination">${top?names[top[0]]??top[0]:'—'}${top?`<small>${Math.round(top[1]/sample*100)}% of routed jobs</small>`:''}</td><td>${jobs?Math.round(sample/jobs*100)+'%':'—'}</td>${cell('expense_household',fmtMoney(weighted(routed,'expense_household','households')))}<td>${fmtMoney(weighted(routed,'expense_person','transit_workers'))}</td>${cell('minutes_saved_trip',fmtMinutes(weighted(routed,'minutes_saved_trip','transit_workers')))}${cell('combined_person',fmtMoney(weighted(routed,'combined_person','transit_workers')))}<td>${routed.length} / ${group.length}</td></tr>`;
  }).join('');
 }
-function render(){setLimits();if(layer)map.removeLayer(layer);let features=ntas.map(n=>({type:'Feature',geometry:n.geometry,properties:n}));layer=L.geoJSON({type:'FeatureCollection',features},{style,onEachFeature(f,l){l.on({click(){detail(f.properties)},mouseover(){l.setStyle({weight:2,color:'#153e2a'})},mouseout(){layer.resetStyle(l)}});l.bindTooltip(f.properties.name,{sticky:true})}}).addTo(map);legend();table();if(borough!=='all'){let subset=L.featureGroup(layer.getLayers().filter(l=>l.feature.properties.borough===borough));if(subset.getLayers().length)map.fitBounds(subset.getBounds(),{padding:[16,16]})}else map.setView([40.72,-73.94],10)}
+function selectNeighborhood(n){
+ borough=n.borough;decile=String(n.decile);selected=n.id;
+ document.getElementById('borough').value=borough;
+ document.getElementById('decile').value=decile;
+ setLimits();legend();table();detail(n);
+}
+function render(){setLimits();if(layer)map.removeLayer(layer);let features=ntas.map(n=>({type:'Feature',geometry:n.geometry,properties:n}));layer=L.geoJSON({type:'FeatureCollection',features},{style,onEachFeature(f,l){l.on({click(){selectNeighborhood(f.properties)},mouseover(){l.setStyle({weight:2,color:'#153e2a'})},mouseout(){layer.resetStyle(l)}});l.bindTooltip(f.properties.name,{sticky:true})}}).addTo(map);legend();table();if(borough!=='all'){let subset=L.featureGroup(layer.getLayers().filter(l=>l.feature.properties.borough===borough));if(subset.getLayers().length)map.fitBounds(subset.getBounds(),{padding:[16,16]})}else map.setView([40.72,-73.94],10)}
+function clearSelection(){selected=null;document.getElementById('detail-count').textContent='2020 NTA';document.getElementById('detail-body').innerHTML='<div class="empty">Select a neighborhood on the map to see its modeled results.</div>'}
 document.querySelectorAll('.measure button').forEach(b=>b.addEventListener('click',()=>{document.querySelector('.measure .active').classList.remove('active');b.classList.add('active');metric=b.dataset.metric;render()}));
-document.getElementById('borough').addEventListener('change',e=>{borough=e.target.value;render()});
-document.getElementById('decile').addEventListener('change',e=>{decile=e.target.value;render()});
+document.getElementById('borough').addEventListener('change',e=>{borough=e.target.value;clearSelection();render()});
+document.getElementById('decile').addEventListener('change',e=>{decile=e.target.value;clearSelection();render()});
 fetch('data.json').then(r=>{if(!r.ok)throw Error('Data unavailable');return r.json()}).then(d=>{ntas=d.neighborhoods;render()}).catch(e=>{document.getElementById('detail-body').textContent='Could not load analysis data. '+e.message;document.getElementById('decile-rows').innerHTML='<tr><td colspan="9">Data unavailable.</td></tr>'});
