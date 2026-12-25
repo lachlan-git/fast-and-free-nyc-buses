@@ -32,6 +32,8 @@ VOT = 20.0  # dollars/hour; used both for route choice and combined benefit
 COMMUTE_DAYS = 220
 OD_LIMIT = 20  # most common distinct destination NTAs per residential NTA
 WALK_MPS = 4.5 / 3.6
+CONSTRUCTION_BUDGET = 1_000_000_000  # hypothetical one-time citywide outlay, not a plan
+CONSTRUCTION_YEARS = 20  # straight-line allocation; no interest or maintenance
 INCOME_BINS = [
     ('hhiu10',0,10000),('hhi10t14',10000,15000),
     ('hhi15t24',15000,25000),('hhi25t34',25000,35000),
@@ -123,7 +125,8 @@ def cms_income_rates():
     path.write_text(json.dumps(rates))
     return rates
 
-def local_income_deciles(counts, households, transit_workers, rates, fare, minutes):
+def local_income_deciles(counts, households, transit_workers, rates, fare, minutes,
+                         construction_household=0):
     """Split ACS income-bin households into ten equal local rank groups.
 
     Uniform dollar distribution *within* each published income bin; dollar
@@ -171,7 +174,9 @@ def local_income_deciles(counts, households, transit_workers, rates, fare, minut
                   # its own lost fare revenue, evenly across its households.
                   # This is NOT an enacted tax or a full program budget.
                   tax_burden_household=cash,
-                  after_tax_household=round(combined-cash,2) if combined is not None else None)
+                  construction_household=round(construction_household,2),
+                  after_tax_household=round(combined-cash-construction_household,2)
+                     if combined is not None else None)
     return groups
 
 def workplace_flows():
@@ -323,6 +328,22 @@ def network():
     print(len(stops),'stops,',len(segments),'segments',flush=True)
     return stops,graph,walks,tree,ids
 
+def export_browser_network(network_data):
+    """Ship the exact stop-link graph used by the Python OD router for pin trips."""
+    stops,graph,walks,_,ids=network_data
+    stop_index={sid:i for i,sid in enumerate(ids)}
+    route_ids=sorted({rid for edges in graph.values() for _,rid,*_ in edges})
+    route_index={rid:i for i,rid in enumerate(route_ids)}
+    data={
+        'stops':[[round(stops[s][0],6),round(stops[s][1],6)] for s in ids],
+        'routes':route_ids,
+        'edges':[[[stop_index[dest],route_index[rid],round(before,3),round(after,3),round(wait,3)]
+                  for dest,rid,before,after,wait in graph[sid]] for sid in ids],
+        'walks':[[[stop_index[dest],round(seconds,3)] for dest,seconds in walks[sid]]
+                  for sid in ids],
+    }
+    (DOCS/'network.json').write_text(json.dumps(data,separators=(',',':')))
+
 def access(point,stops,tree,ids):
     nearby=tree.query_ball_point(xy(point),650)
     return {ids[i]:math.dist(xy(point),xy(stops[ids[i]]))/WALK_MPS for i in nearby}
@@ -378,11 +399,14 @@ def job_weighted(pairs,fn):
 def main():
     ntas=neighborhoods(); print(len(ntas),'residential NTAs',flush=True)
     profiles(ntas)
+    households_total=sum(n.get('households') or 0 for n in ntas)
+    construction_household=CONSTRUCTION_BUDGET/CONSTRUCTION_YEARS/households_total
     rates=cms_income_rates()
     print('CMS income-band transit rates:',[round(x,3) for x in rates],flush=True)
     flows=workplace_flows(); centers={n['id']:n['point'] for n in ntas}
     assign_deciles(ntas)
     network_data=network(); output=[]
+    export_browser_network(network_data)
     for i,n in enumerate(ntas,1):
         pairs=[]; routed_pairs=[]
         od=flows.get(n['id'],{'pairs':[],'cross_nta_jobs':0,'total_jobs':0})
@@ -418,13 +442,15 @@ def main():
              time_person=round(minutes*annual/60,1) if minutes is not None else None,
              combined_person=round((fare+minutes/60*VOT)*annual) if minutes is not None else None)
         out['income_deciles']=local_income_deciles(n.get('income_counts'),hh,workers,
-                                                    rates,fare,minutes)
+                                                     rates,fare,minutes,construction_household)
         output.append(out)
     (DOCS/'data.json').write_text(json.dumps({'metadata':{'date':DATE,'nta_count':len(ntas),
         'speed_multiplier':BUS_SPEED_UP,'max_lane_mph':MAX_LANE_MPH,
         'moving_share':MOVING_SHARE,'fare':FARE,'vot':VOT,'days':COMMUTE_DAYS,
         'od_source':f'Census LODES8 2023 NY primary jobs; top {OD_LIMIT} NYC cross-NTA workplaces',
-        'income_deciles':'ACS 2020-2024 NTA household-income bins + NYC DOT 2024 CMS income/commute-rate calibration'},
+         'income_deciles':'ACS 2020-2024 NTA household-income bins + NYC DOT 2024 CMS income/commute-rate calibration',
+         'construction_budget':CONSTRUCTION_BUDGET,'construction_years':CONSTRUCTION_YEARS,
+         'households_total':households_total,'construction_household':round(construction_household,2)},
         'neighborhoods':output},separators=(',',':')))
     print('Wrote docs/data.json;',sum(bool(n['destinations']) for n in output),'with paths',flush=True)
 
